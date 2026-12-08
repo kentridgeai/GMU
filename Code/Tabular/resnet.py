@@ -349,7 +349,7 @@ class SimpleGMULayer(nn.Module):
             
             if self.normalize == True and self.Type == 'exp':
                 y = y/((torch.std(y,2)).unsqueeze(2).repeat(1,1,self.weights.shape[1])+ 1e-1)
-                # y = F.normalize(y, p=2, dim=2)
+                # y = F.normalize(y, p=2, dim=2)1
             
             X = self.weights
             

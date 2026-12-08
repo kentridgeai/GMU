@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
 """
+Created on Tue Oct 27 18:36:13 2026
+
+@author: User
+"""# -*- coding: utf-8 -*-
+"""
 Created on Sun Sep  8 21:30:11 2024
 
 @author: User
@@ -65,14 +70,245 @@ dir_path = os.path.dirname(os.path.realpath(__file__))
 os.chdir(dir_path)
 
 from make_data import * 
-from resnet import *
+# from resnet import *
 from sklearn.model_selection import train_test_split
 import openml 
 
 
 from sklearn.base import TransformerMixin
 
+class DoubleGMULayer(nn.Module):
+    def __init__(self,input_channels, output_channels, epsilon = 0.0001, num_slices=2,degree=4,exponent=True, normalize = True,Type = 'exp'):
+        super(DoubleGMULayer, self).__init__()
+        
+        self.weights = torch.nn.Parameter(torch.zeros(int(output_channels/2.0), input_channels,num_slices))
+        self.weight_bias = torch.nn.Parameter(torch.zeros(output_channels, input_channels))
+        
+        self.sigma = torch.nn.Parameter(torch.ones(1,output_channels,1,1))
+        self.exponent = exponent
+        self.normalize = normalize
+        self.input_channels = input_channels
+        self.output_channels = output_channels
+        self.num_slices = num_slices
+        self.degree = degree 
+        self.epsilon = epsilon
+        self.Type = Type
+        
+        self.init_weights()
+        
+    def init_weights(self):
+        n = self.input_channels*self.output_channels
+        stdv = 1. / np.sqrt(n)
+        self.weights.data.uniform_(-stdv, stdv)
+        self.weight_bias.data.uniform_(0, 0.5)
+        
 
+    def forward(self, y):
+            # print(self.weights.shape)
+            
+            y = y.squeeze()
+            if len(y.shape)==1:
+                y = y.unsqueeze(0)
+           
+            y = y + self.epsilon*torch.rand_like(y)
+           
+            y = y.unsqueeze(1).repeat(1,self.weight_bias.shape[0],1)
+            y = y - (self.weight_bias.unsqueeze(0).repeat(y.shape[0],1,1))
+            
+            if self.num_slices == 0:
+                err = torch.mean((y)**2,dim=2)
+                err = err.unsqueeze(2).unsqueeze(3)
+                return torch.exp(-err)
+                
+            
+            if self.normalize == True:
+                # y = y/((torch.std(y,2)).unsqueeze(2).repeat(1,1,self.weights.shape[1])+1e-3)
+                l2_norm = torch.norm(y, p=2, dim=2, keepdim=True)
+                y = np.sqrt(y.shape[2]) * y / (l2_norm + 1e-3)
+                # y = np.sqrt(y.shape[2])*F.normalize(y, p=2, dim=2)
+            
+            X = self.weights.repeat(2, 1, 1)
+            
+            # if self.Type == 'exp':
+            # X = torch.concat((torch.ones((X.shape[0],X.shape[1],1)), X),dim=2)
+
+            
+            X_cov = torch.einsum('bij,bki->bjk', X, X.permute(0,2,1))
+            
+            # X_cov_inv = torch.linalg.inv(X_cov)
+            eye = torch.eye(X_cov.shape[1], device=X_cov.device).unsqueeze(0)
+            X_cov_inv = torch.linalg.inv(X_cov)
+            
+            M = torch.einsum('bij,bkj->bik', X_cov_inv, X)
+            
+            
+            W = torch.einsum('ijk,bik->ijb',M,y)
+            
+            pred_final = torch.einsum('bij,bjk->bik', X, W)
+            
+            pred_final = pred_final.permute(2,0,1)
+            
+            err = torch.mean((y-pred_final)**2,dim=2)
+            # print(torch.min(err))
+            err = err.unsqueeze(2).unsqueeze(3)
+            # if self.Type == 'exp':
+            return torch.exp(-err)
+        
+        
+class BasicBlock(nn.Module):
+    expansion = 1
+
+    def __init__(self, in_planes, planes, stride=1):
+        super(BasicBlock, self).__init__()
+        self.conv1 = nn.Conv2d(
+            in_planes, planes, kernel_size=1, stride=stride, bias=False)
+        self.bn1 = nn.BatchNorm2d(planes)
+        self.conv2 = nn.Conv2d(planes, planes, kernel_size=1,
+                               stride=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(planes)
+
+        self.shortcut = nn.Sequential()
+        if stride != 1 or in_planes != self.expansion*planes:
+            self.shortcut = nn.Sequential(
+                nn.Conv2d(in_planes, self.expansion*planes,
+                          kernel_size=1, stride=stride, bias=False),
+                nn.BatchNorm2d(self.expansion*planes)
+            )
+
+    def forward(self, x):
+        out = F.relu(self.bn1(self.conv1(x)))
+        out = self.bn2(self.conv2(out))
+        out += self.shortcut(x)
+        out = F.relu(out)
+        return out
+    
+class ResGMUMLP(nn.Module):
+    def __init__(self, input_channels, block, num_blocks,medians,num_slices = 1, degree = 1, normalize = True, epsilon=0.0001, num_classes=10,use_dropout=True):
+        super(ResGMUMLP, self).__init__()
+        madden = 512 
+        self.in_planes = madden
+        projections = 512
+        self.gmu1 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 0,degree=0,normalize=normalize)
+        self.gmu2 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 1,degree=1,normalize=normalize)
+        self.gmu3 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 1,degree=2,normalize=normalize)
+        self.gmu4 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 1,degree=3,normalize=normalize)
+   
+        self.bn1 = nn.BatchNorm2d(madden)
+        self.bn2 = nn.BatchNorm2d(512)
+        self.use_dropout = use_dropout
+        self.layer1 = self._make_layer(block, 512, num_blocks[0])
+        self.layer2 = self._make_layer(block, 512, num_blocks[1])
+        self.linear = nn.Linear(512, num_classes)
+        # self.linear2 = nn.Linear(512, num_classes)
+        
+        
+        self.drop = nn.Dropout(0.2)
+
+    def _make_layer(self, block, planes, num_blocks, stride=1):
+        strides = [stride] + [1]*(num_blocks-1)
+        layers = []
+        for stride in strides:
+            layers.append(block(self.in_planes, planes, stride))
+            self.in_planes = planes 
+        return nn.Sequential(*layers)
+
+    def forward(self, x):
+        # x = self.conv1(x)
+        x_errs1 = self.gmu1(x)
+        x_errs2 = self.gmu2(x)
+        x_errs3 = self.gmu3(x)
+        x_errs4 = self.gmu4(x)
+        x_errs = torch.hstack([x_errs1,x_errs2,x_errs3,x_errs4])
+        out = self.bn1(x_errs)
+        
+        out = self.layer1(out)
+        out = self.layer2(out)
+        out = self.drop(out)
+        # out = F.avg_pool2d(out, 4)
+        out = out.view(out.size(0), -1)
+        out = self.linear(out)
+        return out,x_errs
+    
+    
+class SimpleGMULayer(nn.Module):
+    def __init__(self,input_channels, output_channels, epsilon = 0.0001, num_slices=2,degree=4,exponent=True, normalize = True,Type = 'exp'):
+        super(SimpleGMULayer, self).__init__()
+        
+        self.weights = torch.nn.Parameter(torch.zeros(output_channels, input_channels,num_slices))
+        self.weight_bias = torch.nn.Parameter(torch.zeros(output_channels, input_channels))
+        
+        self.sigma = torch.nn.Parameter(torch.ones(1,output_channels,1,1))
+        self.exponent = exponent
+        self.normalize = normalize
+        self.input_channels = input_channels
+        self.output_channels = output_channels
+        self.num_slices = num_slices
+        self.degree = degree 
+        self.epsilon = epsilon
+        self.Type = Type
+        
+        self.init_weights()
+        
+    def init_weights(self):
+        n = self.input_channels*self.output_channels
+        stdv = 1. / np.sqrt(n)
+        self.weights.data.uniform_(-stdv, stdv)
+        self.weight_bias.data.uniform_(0, 1.0)
+        
+
+    def forward(self, y):
+            # print(self.weights.shape)
+            y = y.squeeze()
+            if len(y.shape)==1:
+                y = y.unsqueeze(0)
+           
+            y = y + self.epsilon*torch.rand_like(y)
+           
+            y = y.unsqueeze(1).repeat(1,self.weight_bias.shape[0],1)
+            y = y - (self.weight_bias.unsqueeze(0).repeat(y.shape[0],1,1))
+            
+            if self.num_slices == 0:
+                err = torch.mean((y)**2,dim=2)
+                err = err.unsqueeze(2).unsqueeze(3)
+                return torch.exp(-err)
+                
+            
+            if self.normalize == True:
+                # y = y/((torch.std(y,2)).unsqueeze(2).repeat(1,1,self.weights.shape[1])+1e-3)
+                l2_norm = torch.norm(y, p=2, dim=2, keepdim=True)
+                y = np.sqrt(y.shape[2]) * y / (l2_norm + 1e-3)
+            
+            X = self.weights
+            
+            for i in range(self.degree-1):
+                X = torch.concat((X, self.weights**(i+2)),dim=2)
+            
+            # if self.Type == 'exp':
+            # X = torch.concat((torch.ones((X.shape[0],X.shape[1],1)), X),dim=2)
+
+            
+            X_cov = torch.einsum('bij,bki->bjk', X, X.permute(0,2,1))
+            
+            # X_cov_inv = torch.linalg.inv(X_cov)
+            eye = torch.eye(X_cov.shape[1], device=X_cov.device).unsqueeze(0)
+            X_cov_inv = torch.linalg.inv(X_cov)
+            
+            M = torch.einsum('bij,bkj->bik', X_cov_inv, X)
+            
+            
+            W = torch.einsum('ijk,bik->ijb',M,y)
+            
+            pred_final = torch.einsum('bij,bjk->bik', X, W)
+            
+            pred_final = pred_final.permute(2,0,1)
+            
+            err = torch.mean((y-pred_final)**2,dim=2)
+            # print(torch.min(err))
+            err = err.unsqueeze(2).unsqueeze(3)
+            # if self.Type == 'exp':
+            return torch.exp(-err)
+        
+        
 class Dataset(data.Dataset):
     # Characterizes a dataset for PyTorch'
     def __init__(self, dataset_name, inputs, labels, transform=None, distractor=False, smoothing=False):
@@ -190,7 +426,7 @@ def train_network_normal(net,trainloader, init_rate,epochs,weight_decay,testload
         if all_train_losses[-1] < train_loss_min:
             train_loss_min = copy(all_train_losses[-1])
             net_best = deepcopy(net)
-    
+    print(train_loss_min)
     net_best = net_best.eval()
     return net_best,all_train_losses
 
@@ -263,7 +499,7 @@ def dataframe_to_torch(X,y):
     y = torch.from_numpy(Ty)
     return X,y
 
-def  load_data_and_generators(dataset_name,partition,conversion,labelnoise):
+def  load_data_and_generators(dataset_name,partition,conversion,labelnoise, batch_size):
     
     transform_train = transforms.Compose(
         [
@@ -378,9 +614,9 @@ def uniform_convert_data(data,params=None):
     if params == None:
         params = [] 
         for i in range(data.shape[1]):
-            params.append([torch.min(data[:,i,0,0]),torch.max(data[:,i,0,0])])
-            if torch.max(data[:,i,0,0])>torch.min(data[:,i,0,0]):
-                data[:,i,0,0] = (data[:,i,0,0] - torch.min(data[:,i,0,0])) / (torch.max(data[:,i,0,0]) - torch.min(data[:,i,0,0])) 
+            params.append([torch.min(data[:,i]),torch.max(data[:,i])])
+            if torch.max(data[:,i])>torch.min(data[:,i]):
+                data[:,i] = ((data[:,i] - torch.min(data[:,i])) / (torch.max(data[:,i]) - torch.min(data[:,i])))
             # else:
             #     print('mambaaaaaa')
             # dataset.data = dataset.data
@@ -389,7 +625,7 @@ def uniform_convert_data(data,params=None):
     else:
         for i in range(data.shape[1]):
             if params[i][1]>params[i][0]:
-                data[:,i,0,0] = (data[:,i,0,0] - params[i][0]) / (params[i][1] - params[i][0]) 
+                data[:,i] = ((data[:,i] - params[i][0]) / (params[i][1] - params[i][0]))
         return data
 
 
@@ -436,7 +672,7 @@ def test_network(net, testloader, test_labels,input_noise=0):
 
 
 # +
-if __name__ == "__main__":
+def main():
     
     # torch.set_default_tensor_type('torch.cuda.FloatTensor')
     torch.set_default_dtype(torch.float32)
@@ -479,7 +715,7 @@ if __name__ == "__main__":
             input_noise = 0 
             partition = 0.8
             
-            epsilons = [0.001,0.0001,0.0001]
+            epsilons = [0.0001,0.0001,0.0001]
             # epsilons = [0.0000001 ,0.0001,0.0001] CANON HERE
             num_slices = 0
             degree = 1
@@ -513,7 +749,7 @@ if __name__ == "__main__":
             alpha= 0.2
             
         
-            my_dataset,my_dataset_test,trainloader,testloader,medians,data_name = load_data_and_generators(dataset_name,partition,conversion,labelnoise)
+            my_dataset,my_dataset_test,trainloader,testloader,medians,data_name = load_data_and_generators(dataset_name,partition,conversion,labelnoise,batch_size)
             classes = len(torch.unique(my_dataset.labels))
     
             input_channels = my_dataset.inputs.shape[1]
@@ -531,4 +767,7 @@ if __name__ == "__main__":
             })
 
 
+
+if __name__ == "__main__":
+    main()
 

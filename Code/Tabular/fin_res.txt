@@ -1,0 +1,137 @@
+self.weight_bias.data.uniform_(0, 1.0)
+
+l2_norm = torch.norm(y, p=2, dim=2, keepdim=True)
+y = np.sqrt(y.shape[2]) * y / (l2_norm + 1e-3)
+
+init_rate = 0.001
+epsilons = 0.0001
+
+degree GMU 0-3
+
+Wins:   15
+Losses: 6
+Ties:   6
+Wilcoxon p-value (Two-Sided): 1.2324e-02
+Bernoulli (Sign) p-value (Two-Sided): 7.8354e-02
+
+here
+2.8675469820882427e-05
+credit-g tensor(0.7071, device='cuda:0')
+0.036382029606107216
+anneal tensor(0.8596, device='cuda:0')
+3.425043027162642e-06
+kr-vs-kp tensor(0.9954, device='cuda:0')
+1.6608649275440257e-05
+mfeat-factors tensor(0.9775, device='cuda:0')
+0.0008549380512941166
+vehicle tensor(0.8666, device='cuda:0')
+0.11454208421774284
+kc1 tensor(0.7090, device='cuda:0')
+0.040093672863592736
+phoneme tensor(0.8930, device='cuda:0')
+2.0295836714433756e-05
+cnae-9 tensor(0.9537, device='cuda:0')
+0.297564752823533
+blood-transfusion-service-center tensor(0.6813, device='cuda:0')
+0.0021823851030616875
+Australian tensor(0.8743, device='cuda:0')
+2.5340815255177167e-05
+car tensor(1., device='cuda:0')
+0.052744058214805344
+segment tensor(0.9221, device='cuda:0')
+6.421544331026765e-06
+jasmine tensor(0.7604, device='cuda:0')
+1.8467968283174264e-05
+sylvine tensor(0.9229, device='cuda:0')
+0.09929359186530995
+adult tensor(0.7812, device='cuda:0')
+0.007500831756373804
+nomao tensor(0.9604, device='cuda:0')
+0.020383121940430713
+bank-marketing tensor(0.7370, device='cuda:0')
+0.017131626052726612
+jungle_chess_2pcs_raw_endgame_complete tensor(0.9868, device='cuda:0')
+0.005881909474585068
+volkert tensor(0.6667, device='cuda:0')
+0.06940241939293862
+helena tensor(0.2211, device='cuda:0')
+0.002299326340298237
+connect-4 tensor(0.7495, device='cuda:0')
+0.005383288248958057
+higgs tensor(0.6853, device='cuda:0')
+0.0236796798545943
+numerai28.6 tensor(0.5075, device='cuda:0')
+0.6787303751077677
+walking-activity tensor(0.6297, device='cuda:0')
+0.30174811817475145
+ldpa tensor(0.6816, device='cuda:0')
+0.00512391158575501
+aloi tensor(0.9646, device='cuda:0')
+0.0007678326802661788
+skin-segmentation tensor(0.9997, device='cuda:0')
+
+
+standard GMU 0-3
+
+Wins:   15
+Losses: 8
+Ties:   4
+Wilcoxon p-value (Two-Sided): 1.2080e-01
+Bernoulli (Sign) p-value (Two-Sided): 2.1004e-01
+
+2.775905068119755e-05
+credit-g tensor(0.7310, device='cuda:0')
+0.038299069431166795
+anneal tensor(0.8396, device='cuda:0')
+2.758277167655573e-06
+kr-vs-kp tensor(0.9969, device='cuda:0')
+1.6282179217341763e-05
+mfeat-factors tensor(0.9725, device='cuda:0')
+0.0005178500480740468
+vehicle tensor(0.8669, device='cuda:0')
+0.12565001693433323
+kc1 tensor(0.7356, device='cuda:0')
+0.03593923662072416
+phoneme tensor(0.8911, device='cuda:0')
+4.4297453668049355e-05
+cnae-9 tensor(0.9352, device='cuda:0')
+0.30606228471998387
+blood-transfusion-service-center tensor(0.6411, device='cuda:0')
+0.00500332903575854
+Australian tensor(0.8743, device='cuda:0')
+2.7609664048134774e-05
+car tensor(1., device='cuda:0')
+0.06075047474209364
+segment tensor(0.9091, device='cuda:0')
+8.63277325910623e-06
+jasmine tensor(0.7336, device='cuda:0')
+1.4592622548322857e-05
+sylvine tensor(0.9288, device='cuda:0')
+0.10780451001334715
+adult tensor(0.7793, device='cuda:0')
+0.008435747394243909
+nomao tensor(0.9562, device='cuda:0')
+0.023724997635836843
+bank-marketing tensor(0.7598, device='cuda:0')
+0.017753586071366637
+jungle_chess_2pcs_raw_endgame_complete tensor(0.9788, device='cuda:0')
+0.006056506403003452
+volkert tensor(0.6814, device='cuda:0')
+0.08087755134911322
+helena tensor(0.2226, device='cuda:0')
+0.0022510108864969352
+connect-4 tensor(0.7495, device='cuda:0')
+0.0063072881186626165
+higgs tensor(0.6783, device='cuda:0')
+0.028478660313176623
+numerai28.6 tensor(0.5101, device='cuda:0')
+0.6826678859041488
+walking-activity tensor(0.6294, device='cuda:0')
+0.29923331339545406
+ldpa tensor(0.6841, device='cuda:0')
+0.005880507116376908
+aloi tensor(0.9659, device='cuda:0')
+0.0007678326802661788
+skin-segmentation tensor(0.9997, device='cuda:0')
+
+

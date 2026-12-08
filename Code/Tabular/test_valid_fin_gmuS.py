@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
 """
+Created on Tue Oct 27 18:36:13 2026
+
+@author: User
+"""# -*- coding: utf-8 -*-
+"""
 Created on Sun Sep  8 21:30:11 2024
 
 @author: User
@@ -65,17 +70,166 @@ dir_path = os.path.dirname(os.path.realpath(__file__))
 os.chdir(dir_path)
 
 from make_data import * 
-from resnet import *
+# from resnet import *
 from sklearn.model_selection import train_test_split
 import openml 
 
 
 from sklearn.base import TransformerMixin
 
+class DoubleGMULayer(nn.Module):
+    def __init__(self,input_channels, output_channels, epsilon = 0.0001, num_slices=2,degree=4,exponent=True, normalize = True,Type = 'exp'):
+        super(DoubleGMULayer, self).__init__()
+        
+        self.weights = torch.nn.Parameter(torch.zeros(int(output_channels/2.0), input_channels,num_slices))
+        self.weight_bias = torch.nn.Parameter(torch.zeros(output_channels, input_channels))
+        
+        self.sigma = torch.nn.Parameter(torch.ones(1,output_channels,1,1))
+        self.exponent = exponent
+        self.normalize = normalize
+        self.input_channels = input_channels
+        self.output_channels = output_channels
+        self.num_slices = num_slices
+        self.degree = degree 
+        self.epsilon = epsilon
+        self.Type = Type
+        
+        self.init_weights()
+        
+    def init_weights(self):
+        n = self.input_channels*self.output_channels
+        stdv = 1. / np.sqrt(n)
+        self.weights.data.uniform_(-stdv, stdv)
+        self.weight_bias.data.uniform_(0, 0.5)
+        
 
-DEGREES = [0]
+    def forward(self, y):
+            # print(self.weights.shape)
+            
+            y = y.squeeze()
+            if len(y.shape)==1:
+                y = y.unsqueeze(0)
+           
+            y = y + self.epsilon*torch.rand_like(y)
+           
+            y = y.unsqueeze(1).repeat(1,self.weight_bias.shape[0],1)
+            y = y - (self.weight_bias.unsqueeze(0).repeat(y.shape[0],1,1))
+            
+            if self.num_slices == 0:
+                err = torch.mean((y)**2,dim=2)
+                err = err.unsqueeze(2).unsqueeze(3)
+                return torch.exp(-err)
+                
+            
+            if self.normalize == True:
+                # y = y/((torch.std(y,2)).unsqueeze(2).repeat(1,1,self.weights.shape[1])+1e-3)
+                l2_norm = torch.norm(y, p=2, dim=2, keepdim=True)
+                y = np.sqrt(y.shape[2]) * y / (l2_norm + 1e-3)
+                # y = np.sqrt(y.shape[2])*F.normalize(y, p=2, dim=2)
+            
+            X = self.weights.repeat(2, 1, 1)
+            
+            # if self.Type == 'exp':
+            # X = torch.concat((torch.ones((X.shape[0],X.shape[1],1)), X),dim=2)
 
+            
+            X_cov = torch.einsum('bij,bki->bjk', X, X.permute(0,2,1))
+            
+            # X_cov_inv = torch.linalg.inv(X_cov)
+            eye = torch.eye(X_cov.shape[1], device=X_cov.device).unsqueeze(0)
+            X_cov_inv = torch.linalg.inv(X_cov)
+            
+            M = torch.einsum('bij,bkj->bik', X_cov_inv, X)
+            
+            
+            W = torch.einsum('ijk,bik->ijb',M,y)
+            
+            pred_final = torch.einsum('bij,bjk->bik', X, W)
+            
+            pred_final = pred_final.permute(2,0,1)
+            
+            err = torch.mean((y-pred_final)**2,dim=2)
+            # print(torch.min(err))
+            err = err.unsqueeze(2).unsqueeze(3)
+            # if self.Type == 'exp':
+            return torch.exp(-err)
+        
+        
+class BasicBlock(nn.Module):
+    expansion = 1
 
+    def __init__(self, in_planes, planes, stride=1):
+        super(BasicBlock, self).__init__()
+        self.conv1 = nn.Conv2d(
+            in_planes, planes, kernel_size=1, stride=stride, bias=False)
+        self.bn1 = nn.BatchNorm2d(planes)
+        self.conv2 = nn.Conv2d(planes, planes, kernel_size=1,
+                               stride=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(planes)
+
+        self.shortcut = nn.Sequential()
+        if stride != 1 or in_planes != self.expansion*planes:
+            self.shortcut = nn.Sequential(
+                nn.Conv2d(in_planes, self.expansion*planes,
+                          kernel_size=1, stride=stride, bias=False),
+                nn.BatchNorm2d(self.expansion*planes)
+            )
+
+    def forward(self, x):
+        out = F.relu(self.bn1(self.conv1(x)))
+        out = self.bn2(self.conv2(out))
+        out += self.shortcut(x)
+        out = F.relu(out)
+        return out
+    
+class ResGMUMLP(nn.Module):
+    def __init__(self, input_channels, block, num_blocks,medians,num_slices = 1, degree = 1, normalize = True, epsilon=0.0001, num_classes=10,use_dropout=True):
+        super(ResGMUMLP, self).__init__()
+        madden = 512 
+        self.in_planes = madden
+        projections = 512
+        self.gmu1 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 0,degree=degree,normalize=normalize)
+        self.gmu2 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 1,degree=degree,normalize=normalize)
+        self.gmu3 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 2,degree=degree,normalize=normalize)
+        self.gmu4 = SimpleGMULayer(input_channels, 128,epsilon = epsilon,num_slices = 3,degree=degree,normalize=normalize)
+   
+        self.bn1 = nn.BatchNorm2d(madden)
+        self.bn2 = nn.BatchNorm2d(512)
+        self.use_dropout = use_dropout
+        self.layer1 = self._make_layer(block, 512, num_blocks[0])
+        self.layer2 = self._make_layer(block, 512, num_blocks[1])
+        self.linear = nn.Linear(512, num_classes)
+        # self.linear2 = nn.Linear(512, num_classes)
+        
+        
+        self.drop = nn.Dropout(0.2)
+
+    def _make_layer(self, block, planes, num_blocks, stride=1):
+        strides = [stride] + [1]*(num_blocks-1)
+        layers = []
+        for stride in strides:
+            layers.append(block(self.in_planes, planes, stride))
+            self.in_planes = planes 
+        return nn.Sequential(*layers)
+
+    def forward(self, x):
+        # x = self.conv1(x)
+        x_errs1 = self.gmu1(x)
+        x_errs2 = self.gmu2(x)
+        x_errs3 = self.gmu3(x)
+        x_errs4 = self.gmu4(x)
+        x_errs = torch.hstack([x_errs1,x_errs2,x_errs3,x_errs4])
+        out = self.bn1(x_errs)
+        
+        out = self.layer1(out)
+        out = self.layer2(out)
+        out = self.drop(out)
+        # out = F.avg_pool2d(out, 4)
+        out = out.view(out.size(0), -1)
+        out = self.linear(out)
+        return out,x_errs
+    
+    
 class SimpleGMULayer(nn.Module):
     def __init__(self,input_channels, output_channels, epsilon = 0.0001, num_slices=2,degree=4,exponent=True, normalize = True,Type = 'exp'):
         super(SimpleGMULayer, self).__init__()
@@ -99,12 +253,11 @@ class SimpleGMULayer(nn.Module):
         n = self.input_channels*self.output_channels
         stdv = 1. / np.sqrt(n)
         self.weights.data.uniform_(-stdv, stdv)
-        self.weight_bias.data.uniform_(-0.5, 0.5)
+        self.weight_bias.data.uniform_(0, 1.0)
         
 
     def forward(self, y):
             # print(self.weights.shape)
-            
             y = y.squeeze()
             if len(y.shape)==1:
                 y = y.unsqueeze(0)
@@ -121,8 +274,9 @@ class SimpleGMULayer(nn.Module):
                 
             
             if self.normalize == True:
-                y = y/((torch.std(y,2)).unsqueeze(2).repeat(1,1,self.weights.shape[1])+1e-3)
-                # y = F.normalize(y, p=2, dim=2)hum
+                # y = y/((torch.std(y,2)).unsqueeze(2).repeat(1,1,self.weights.shape[1])+1e-3)
+                l2_norm = torch.norm(y, p=2, dim=2, keepdim=True)
+                y = np.sqrt(y.shape[2]) * y / (l2_norm + 1e-3)
             
             X = self.weights
             
@@ -146,79 +300,12 @@ class SimpleGMULayer(nn.Module):
             pred_final = pred_final.permute(2,0,1)
             
             err = torch.mean((y-pred_final)**2,dim=2)
+            # print(torch.min(err))
             err = err.unsqueeze(2).unsqueeze(3)
             # if self.Type == 'exp':
             return torch.exp(-err)
         
         
-class GMUMLPTest(nn.Module):
-    def __init__(self, input_channels, num_slices = 1, hidden = 128, degree = 1, normalize = True,
-                 epsilon=0.0001, num_classes=10):
-        super(GMUMLPTest, self).__init__()
-        
-        self.gmu1 = SimpleGMULayer(input_channels, int(hidden/4),epsilon = epsilon,num_slices = 0,degree=degree,normalize=normalize)
-        self.gmu2 = SimpleGMULayer(input_channels, int(hidden/4),epsilon = epsilon,num_slices = 1,degree=degree,normalize=normalize)
-        self.gmu3 = SimpleGMULayer(input_channels, int(hidden/4),epsilon = epsilon,num_slices = 2,degree=degree,normalize=normalize)
-        self.gmu4 = SimpleGMULayer(input_channels, int(hidden/4),epsilon = epsilon,num_slices = 3,degree=degree,normalize=normalize)
-        
-        self.bn1 = nn.BatchNorm2d(hidden)
-        self.bn2 = nn.BatchNorm2d(hidden)
-        
-        self.linear1 = nn.Linear(hidden, num_classes)
-        # self.linear2 = nn.Linear(hidden, num_classes)
-        
-        
-
-
-    def forward(self, x):
-        # x = self.conv1(x)
-        x1 = self.gmu1(x)
-        x2 = self.gmu2(x)
-        x3 = self.gmu3(x)
-        x4 = self.gmu4(x)
-        x = torch.hstack([x1,x2,x3,x4])
-        print(torch.mean(torch.min(x,dim=1)[0]))
-        x = self.bn1(x)
-        
-        x = x.view(x.size(0), -1)
-        
-        x = self.linear1(x)
-        
-        # out = F.avg_pool2d(out, 4)
-        # out = out.view(out.size(0), -1)
-        # out = self.linear(out)
-        return x,0
-    
-    
-class MLPTest(nn.Module):
-    def __init__(self, input_channels,  hidden = 128, num_classes=10):
-        super(MLPTest, self).__init__()
-        
-        self.linear0 = nn.Linear(input_channels, hidden)
-
-        self.bn1 = nn.BatchNorm1d(hidden)
-        
-        self.linear1 = nn.Linear(hidden, num_classes)
-        # self.linear2 = nn.Linear(hidden, num_classes)
-        
-        
-        
-    def forward(self, x):
-        # x = self.conv1(x)
-        x = x.view(x.size(0), -1)
-        x = self.linear0(x)
-        x = F.relu(self.bn1(x))
-        
-        x = self.linear1(x)
-        
-        # out = F.avg_pool2d(out, 4)
-        # out = out.view(out.size(0), -1)
-        # out = self.linear(out)
-        return x,0
-    
-    
-
-
 class Dataset(data.Dataset):
     # Characterizes a dataset for PyTorch'
     def __init__(self, dataset_name, inputs, labels, transform=None, distractor=False, smoothing=False):
@@ -270,7 +357,7 @@ import itertools as it
 from copy import copy 
 
 
-def train_network_normal(net,trainloader, init_rate,epochs,weight_decay,testloader):
+def train_network_normal(net,trainloader, init_rate,epochs,weight_decay,testloader,my_dataset_test):
     net = net
     net = net.cuda()
     net = net.train()
@@ -336,9 +423,7 @@ def train_network_normal(net,trainloader, init_rate,epochs,weight_decay,testload
         if all_train_losses[-1] < train_loss_min:
             train_loss_min = copy(all_train_losses[-1])
             net_best = deepcopy(net)
-            
     print(train_loss_min)
-    
     net_best = net_best.eval()
     return net_best,all_train_losses
 
@@ -411,51 +496,7 @@ def dataframe_to_torch(X,y):
     y = torch.from_numpy(Ty)
     return X,y
 
-def zca_convert_data(X, params=None, eps=1e-5):
-  """ZCA whitening transform for 4D tensors (N, C, H, W) or 2D (N, D)."""
-  orig_shape = X.shape
-  # Flatten spatial dimensions if 4D: (N, C, H, W) -> (N, C*H*W)
-  if len(orig_shape) == 4:
-    N, C, H, W = orig_shape
-    X_flat = X.view(N, -1)
-  else:
-    X_flat = X
-
-  if params is None:
-    # Compute mean and covariance matrix
-    mean = torch.mean(X_flat, dim=0, keepdim=True)
-    X_centered = X_flat - mean
-    cov = torch.matmul(X_centered.T, X_centered) / (X_flat.shape[0] - 1)
-
-    # Eigendecomposition of covariance matrix
-    eigenvalues, eigenvectors = torch.linalg.eigh(cov)
-
-    # ZCA matrix: V * diag(1 / sqrt(eigenvalues + eps)) * V^T
-    eigenvalues = torch.clamp(eigenvalues, min=0.0)
-    inv_sqrt_eigenvalues = 1.0 / torch.sqrt(eigenvalues + eps)
-    
-    components = eigenvectors * inv_sqrt_eigenvalues.unsqueeze(0)
-    zca_matrix = torch.matmul(components, eigenvectors.T)
-
-    params = {'mean': mean, 'zca_matrix': zca_matrix}
-  else:
-    mean = params['mean']
-    zca_matrix = params['zca_matrix']
-
-  # Apply ZCA transformation
-  X_whitened = torch.matmul(X_flat - mean, zca_matrix)
-
-  # Reshape back to original shape if it was 4D
-  if len(orig_shape) == 4:
-    X_whitened = X_whitened.view(orig_shape)
-
-  return X_whitened, params
-
-# X_train = X_train.unsqueeze(2).unsqueeze(3).cuda()
-# X_test = X_test.unsqueeze(2).unsqueeze(3).cuda()
-# y_test = 1 - y_test
-
-def  load_data_and_generators(dataset_name,partition,conversion, batch_size):
+def  load_data_and_generators(dataset_name,partition,conversion,labelnoise, batch_size):
     
     transform_train = transforms.Compose(
         [
@@ -503,114 +544,39 @@ def  load_data_and_generators(dataset_name,partition,conversion, batch_size):
     X_train,fill = DataFrameImputer().fit_transform(X_train)
     X_test,__ = DataFrameImputer().fit_transform(X_test,y=fill)
     
-    # Identify non-categorical (numeric) columns
-    # Identify indices of non-categorical (numeric) columns
-    
-    original_numeric_cols = [
-        col for col in X_train.columns
-        if X_train[col].dtype != 'category' and not pandas.api.types.is_object_dtype(X_train[col])
-    ]
-    
-    temp_encoded = pandas.get_dummies(X_train)
-    numeric_indices = [
-        i for i, col in enumerate(temp_encoded.columns)
-        if col in original_numeric_cols
-    ]
-    num_numeric = len(numeric_indices)
-    
-    
     X_train,y_train = dataframe_to_torch(X_train, y_train)
     X_test,y_test = dataframe_to_torch(X_test, y_test)
+    X_train = X_train.unsqueeze(2).unsqueeze(3).cuda()
+    X_test = X_test.unsqueeze(2).unsqueeze(3).cuda()
+    # y_test = 1 - y_test
     
+    if conversion == 'rank':
+        print('R')
+        X_train,params = rank_convert_data(X_train)
+        X_test = rank_convert_data(X_test,params)
+    elif conversion == 'uniform':
+        # X = uniform_convert_data(X)
+        X_train,params = uniform_convert_data(X_train)
+        X_test = uniform_convert_data(X_test,params)
+    elif conversion == 'normalize':
+        # X = normalized_convert_data(X)
+        X_train,params = normalized_convert_data(X_train)
+        X_test = normalized_convert_data(X_test,params)
     
-    X_train = X_train.cuda()
-    X_test = X_test.cuda()
-    
-    
-    
-    # --- SKEWING & ROTATION SETUP ---
-    # --- SKEWING & ROTATION SETUP (Numeric features only) ---
-    if num_numeric > 0:
-      torch.manual_seed(42)
-      random_matrix = torch.randn(num_numeric, num_numeric, device='cuda')
-      R, _ = torch.linalg.qr(random_matrix)
-    else:
-      R = None
+    medians,indstemp = torch.median(X_train,dim=0)
+    my_dataset = Dataset(dataset_name, X_train, y_train)
+    my_dataset_test = Dataset(dataset_name, X_test, y_test)
 
-    trainloaders = {}
-    testloaders = {}
-    datasets_train = {}
-    datasets_test = {}
-
-    # Generate datasets and dataloaders for each degree of skewing
+    trainloader = torch.utils.data.DataLoader(my_dataset, batch_size=batch_size,
+                                          shuffle=True,generator=torch.Generator(device='cuda'), num_workers=0)
+    testloader = torch.utils.data.DataLoader(my_dataset_test, batch_size=batch_size,
+                                          shuffle=False,generator=torch.Generator(device='cuda'), num_workers=0)
     
+    # testloader_adversary = torch.utils.data.DataLoader(my_dataset_test, batch_size=1,
+    #                                       shuffle=False,generator=torch.Generator(device='cuda'), num_workers=0)
 
-    for deg in DEGREES:
-        
-        X_tr = X_train.clone()
-        X_te = X_test.clone()
-        
-        # X_tr, params = uniform_convert_data(X_tr)
-        # X_te = uniform_convert_data(X_te, params)
-        
-        if deg > 0 and num_numeric > 0:
-          # Create dimensional scaling factors for numeric features only
-          indices = torch.arange(num_numeric, dtype=torch.float32, device='cuda')
-          scales = torch.exp(-0.75 * deg * (indices / num_numeric))
-          
-          # 1. Scale and 2. Rotate ONLY the numeric columns
-          X_tr_num = X_tr[:, numeric_indices] * scales
-          X_tr_num = torch.matmul(X_tr_num, R)
-          X_tr[:, numeric_indices] = X_tr_num
-          
-          X_te_num = X_te[:, numeric_indices] * scales
-          X_te_num = torch.matmul(X_te_num, R)
-          X_te[:, numeric_indices] = X_te_num
-        
-        # Reshape to 4D pseudo-image format (N, C, 1, 1)
-          
-        if conversion == 'rank':
-            X_tr, params = rank_convert_data(X_tr)
-            X_te = rank_convert_data(X_te, params)
-        elif conversion == 'uniform':
-            X_tr, params = uniform_convert_data(X_tr)
-            X_te = uniform_convert_data(X_te, params)
-        elif conversion == 'normalize':
-            X_tr, params = normalized_convert_data(X_tr)
-            X_te = normalized_convert_data(X_te, params)
-        elif conversion == 'zca':  
-            X_tr[:,numeric_indices], params = zca_convert_data(X_tr[:,numeric_indices])
-            X_te[:,numeric_indices], (_, _) = zca_convert_data(X_te[:,numeric_indices], params)
-            # X_tr, params = uniform_convert_data(X_tr)
-            # X_te = uniform_convert_data(X_te, params)
-            
-        
-        X_tr_conv = X_tr.unsqueeze(2).unsqueeze(3)
-        X_te_conv = X_te.unsqueeze(2).unsqueeze(3)
-        
-        # Create Datasets
-        my_dataset = Dataset(dataset_name, X_tr_conv, y_train)
-        my_dataset_test = Dataset(dataset_name, X_te_conv, y_test)
-        
-        num_classes = len(torch.unique(my_dataset.labels))
-        
-        
-        datasets_train[deg] = my_dataset
-        datasets_test[deg] = my_dataset_test
-        
-        # Create DataLoaders
-        trainloaders[deg] = torch.utils.data.DataLoader(
-            my_dataset, batch_size=batch_size,
-            shuffle=True, generator=torch.Generator(device='cuda'), num_workers=0
-        )
-        testloaders[deg] = torch.utils.data.DataLoader(
-            my_dataset_test, batch_size=batch_size,
-            shuffle=False, generator=torch.Generator(device='cuda'), num_workers=0
-        )
-        
-        # Compute medians from the baseline (degree 0) training data
-        
-    return  trainloaders, testloaders,  dataset.name, num_classes
+    
+    return  my_dataset,my_dataset_test,trainloader,testloader,medians,dataset.name
 
 
 def normalize_data(data,**kwargs):
@@ -641,31 +607,13 @@ def rank_convert_data(data):
     
     return data
 
-# def uniform_convert_data(data,params=None):
-#     if params == None:
-#         params = [] 
-#         for i in range(data.shape[1]):
-#             params.append([torch.min(data[:,i,0,0]),torch.max(data[:,i,0,0])])
-#             if torch.max(data[:,i,0,0])>torch.min(data[:,i,0,0]):
-#                 data[:,i,0,0] = (data[:,i,0,0] - torch.min(data[:,i,0,0])) / (torch.max(data[:,i,0,0]) - torch.min(data[:,i,0,0])) 
-#             # else:
-#             #     print('mambaaaaaa')
-#             # dataset.data = dataset.data
-#         return data,params
-        
-#     else:
-#         for i in range(data.shape[1]):
-#             if params[i][1]>params[i][0]:
-#                 data[:,i,0,0] = (data[:,i,0,0] - params[i][0]) / (params[i][1] - params[i][0]) 
-#         return data
-
 def uniform_convert_data(data,params=None):
     if params == None:
         params = [] 
         for i in range(data.shape[1]):
             params.append([torch.min(data[:,i]),torch.max(data[:,i])])
             if torch.max(data[:,i])>torch.min(data[:,i]):
-                data[:,i] = ((data[:,i] - torch.min(data[:,i])) / (torch.max(data[:,i]) - torch.min(data[:,i])))  - 0.5
+                data[:,i] = ((data[:,i] - torch.min(data[:,i])) / (torch.max(data[:,i]) - torch.min(data[:,i])))
             # else:
             #     print('mambaaaaaa')
             # dataset.data = dataset.data
@@ -674,10 +622,10 @@ def uniform_convert_data(data,params=None):
     else:
         for i in range(data.shape[1]):
             if params[i][1]>params[i][0]:
-                data[:,i] = ((data[:,i] - params[i][0]) / (params[i][1] - params[i][0])) -0.5
+                data[:,i] = ((data[:,i] - params[i][0]) / (params[i][1] - params[i][0]))
         return data
-    
-    
+
+
 def normalized_convert_data(data,params=None):
     if params == None: 
         params = [] 
@@ -696,7 +644,7 @@ def normalized_convert_data(data,params=None):
                                                                        
 
 
-def test_network(net, testloader, input_noise=0):
+def test_network(net, testloader, test_labels,input_noise=0):
     net = net.eval()
 
     accuracy = torch.tensor(0)
@@ -720,9 +668,9 @@ def test_network(net, testloader, input_noise=0):
     return accuracy
 
 
-    
 # +
 def main():
+    
     # torch.set_default_tensor_type('torch.cuda.FloatTensor')
     torch.set_default_dtype(torch.float32)
     torch.set_default_device('cuda')
@@ -760,6 +708,7 @@ def main():
 #             init_rate = 0.01
             
             init_rate_crank = 0.01
+            labelnoise = 0
             input_noise = 0 
             partition = 0.8
             
@@ -774,7 +723,7 @@ def main():
             
             step_size = 10
             gamma_learning = 0.8
-            total_epoch = 400
+            total_epoch = 200
             total_epoch_crank = 200
             decay_normal = 0   
             decay_errors = 0
@@ -785,7 +734,7 @@ def main():
             
             # decay_normal_crank = 0 
             
-            hidden = 128
+            layers = [200]
             layers_crank = []
             
             training_size = 10000
@@ -796,50 +745,26 @@ def main():
             DEGREE = 4
             alpha= 0.2
             
+        
+            my_dataset,my_dataset_test,trainloader,testloader,medians,data_name = load_data_and_generators(dataset_name,partition,conversion,labelnoise,batch_size)
+            classes = len(torch.unique(my_dataset.labels))
+    
+            input_channels = my_dataset.inputs.shape[1]
+            net = ResGMUMLP(input_channels, BasicBlock, [1,1],medians,num_slices=num_slices, degree=degree, normalize=normalize, epsilon = epsilons[0],num_classes = classes,use_dropout=use_dropout)
+            net.mode = mode
             
-            trainloaders,testloaders,data_name, classes = load_data_and_generators(dataset_name,partition,
-                                                                                   conversion,batch_size)
-
-        
-            # Loop through each degree of skewness
-            for deg in DEGREES:
-                print(f"\n--- Dataset: {data_name} | Degree of Skewness: {deg} ---")
-                trainloader = trainloaders[deg]
-                testloader = testloaders[deg]
-        
-                input_channels = trainloader.dataset.inputs.shape[1]
-        
-                # 1. Initialize models
-                net_gmu = GMUMLPTest(
-                    input_channels, num_slices=num_slices, hidden=hidden, degree=degree, 
-                    normalize=normalize, epsilon=epsilons[0], num_classes=classes
-                )
-                net_mlp = MLPTest(input_channels, hidden=hidden, num_classes=classes)
-        
-                # 2. Train and evaluate GMUMLP
-                net_gmu, _ = train_network_normal(net_gmu, trainloader, init_rate, total_epoch, decay_normal, testloader)
-                gmu_train_acc = test_network(net_gmu, trainloader, 0)
-                gmu_test_acc = test_network(net_gmu, testloader, 0)
-        
-                # 3. Train and evaluate Standard MLP
-                net_mlp, _ = train_network_normal(net_mlp, trainloader, init_rate, total_epoch, decay_normal, testloader)
-                mlp_train_acc = test_network(net_mlp, trainloader, 0)
-                mlp_test_acc = test_network(net_mlp, testloader, 0)
-        
-                print(f"GMU Test Acc: {gmu_test_acc:.4f} | MLP Test Acc: {mlp_test_acc:.4f}")
-        
-                # 4. Save results
-                results.append({
-                    "Dataset": data_name,
-                    "Degree": deg,
-                    "Trial": i + 1,
-                    "GMU Train Accuracy": gmu_train_acc,
-                    "GMU Test Accuracy": gmu_test_acc,
-                    "MLP Train Accuracy": mlp_train_acc,
-                    "MLP Test Accuracy": mlp_test_acc
-                })
+            net,all_losses = train_network_normal(net,trainloader, init_rate,total_epoch,decay_normal,testloader,my_dataset_test)
+            train_accuracy = test_network(net, trainloader, my_dataset.labels,0)
+            accuracy_srn = test_network(net, testloader, my_dataset_test.labels, 0)
+            print(data_name, accuracy_srn)
+            results.append({
+            "Trial": i + 1,
+            "Train Accuracy": train_accuracy,
+            "Test Accuracy GMU": accuracy_srn
+            })
 
 
 
 if __name__ == "__main__":
     main()
+

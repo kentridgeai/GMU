@@ -1815,9 +1815,9 @@ if __name__ == "__main__":
     # print('Mode:', mode)
     # # if mode == 'regress_batch':
     net = Shallow_GMUCNN(input_channels,layers,kernels,srn_epsilons,use_bn=use_bn,dropping=dropping)
-#     net.load_state_dict(torch.load('./stereo_Shallow_GMUCNN_norb_1slices_1degree_5kernel_avgpool_64input_nopadding_moremoreepochs.h5', weights_only=True))
+    net.load_state_dict(torch.load('./stereo_Shallow_GMUCNN_norb_1slices_1degree_5kernel_avgpool_64input_nopadding_moremoreepochs.h5', weights_only=True))
 #     net.load_state_dict(torch.load('./stereo_Shallow_GMUCNN_norb_1slices_2degree_5kernel_avgpool_64input_nopadding.h5', weights_only=True))
-    net.load_state_dict(torch.load('./stereo_Shallow_GMUCNN_norb_3slices_5kernel_avgtpool_64input_nopadding.h5', weights_only=True))
+    # net.load_state_dict(torch.load('./stereo_Shallow_GMUCNN_norb_3slices_5kernel_avgtpool_64input_nopadding.h5', weights_only=True))
 
     print(count_parameters(net))
     

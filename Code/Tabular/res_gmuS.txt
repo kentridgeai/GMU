@@ -1,0 +1,54 @@
+2.775905068119755e-05
+credit-g tensor(0.7310, device='cuda:0')
+0.038299069431166795
+anneal tensor(0.8396, device='cuda:0')
+2.758277167655573e-06
+kr-vs-kp tensor(0.9969, device='cuda:0')
+1.6282179217341763e-05
+mfeat-factors tensor(0.9725, device='cuda:0')
+0.0005178500480740468
+vehicle tensor(0.8669, device='cuda:0')
+0.12565001693433323
+kc1 tensor(0.7356, device='cuda:0')
+0.03593923662072416
+phoneme tensor(0.8911, device='cuda:0')
+4.4297453668049355e-05
+cnae-9 tensor(0.9352, device='cuda:0')
+0.30606228471998387
+blood-transfusion-service-center tensor(0.6411, device='cuda:0')
+0.00500332903575854
+Australian tensor(0.8743, device='cuda:0')
+2.7609664048134774e-05
+car tensor(1., device='cuda:0')
+0.06075047474209364
+segment tensor(0.9091, device='cuda:0')
+8.63277325910623e-06
+jasmine tensor(0.7336, device='cuda:0')
+1.4592622548322857e-05
+sylvine tensor(0.9288, device='cuda:0')
+0.10780451001334715
+adult tensor(0.7793, device='cuda:0')
+0.008435747394243909
+nomao tensor(0.9562, device='cuda:0')
+0.023724997635836843
+bank-marketing tensor(0.7598, device='cuda:0')
+0.017753586071366637
+jungle_chess_2pcs_raw_endgame_complete tensor(0.9788, device='cuda:0')
+0.006056506403003452
+volkert tensor(0.6814, device='cuda:0')
+0.08087755134911322
+helena tensor(0.2226, device='cuda:0')
+0.0022510108864969352
+connect-4 tensor(0.7495, device='cuda:0')
+0.0063072881186626165
+higgs tensor(0.6783, device='cuda:0')
+0.028478660313176623
+numerai28.6 tensor(0.5101, device='cuda:0')
+0.6826678859041488
+walking-activity tensor(0.6294, device='cuda:0')
+0.29923331339545406
+ldpa tensor(0.6841, device='cuda:0')
+0.005880507116376908
+aloi tensor(0.9659, device='cuda:0')
+0.0007678326802661788
+skin-segmentation tensor(0.9997, device='cuda:0')

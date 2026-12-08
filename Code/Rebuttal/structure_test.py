@@ -66,6 +66,8 @@ from copy import copy
 # import kornia
 from scipy import stats
 from torch.utils.data import TensorDataset, DataLoader
+import matplotlib.gridspec as gridspec
+import math
 
 # +
 import os
@@ -570,8 +572,8 @@ def load_data_and_generators(dataset_name, training_size, scale, rank_convert,  
         dataset_test.data = dataset_test.data.float().unsqueeze(1)
 
     elif dataset_name == 'CIFAR10':
-        dataset = torchvision.datasets.CIFAR10(root='./data', train=True, download=True, transform=transform_train)
-        dataset_test = torchvision.datasets.CIFAR10(root='./data', train=False, download=True, transform=transform_test)
+        dataset = torchvision.datasets.CIFAR10(root='./../../data', train=True, download=True, transform=transform_train)
+        dataset_test = torchvision.datasets.CIFAR10(root='./../../data', train=False, download=True, transform=transform_test)
         dataset.data = torch.permute(torch.tensor(dataset.data), (0, 3, 1, 2)).float() / 255.0
         dataset.targets = torch.tensor(dataset.targets)
         dataset_test.data = torch.permute(torch.tensor(dataset_test.data), (0, 3, 1, 2)).float() / 255.0
@@ -1261,43 +1263,326 @@ def compute_normalized_spatial_roughness(weights, is_gmu=False):
 
         # Avoid division by zero for flat/zero filters
         if var_w > 1e-8:
-            ratios.append(mean_neighbor_diff / var_w)
+            ratios.append(mean_neighbor_diff / (4*var_w))
 
     # Return average scale-invariant roughness across all output channels
     return np.mean(ratios)
 
-    
-def visualize_spatial_weights(resnet_normal, resnet_gmu, num_filters=16):
+
+
+
+from matplotlib.colors import TwoSlopeNorm
+
+def _per_filter_roughness(spatial_mag):
+  """
+    Computes scale-invariant spatial roughness per 2D filter map [C_out, H, W]:
+    (mean_sq_diff_x + mean_sq_diff_y) / var(img).
+    Lower = smoother. Flat/near-zero filters receive +inf so they sort last.
     """
-    Computes the spatial norm of the weights and plots them side-by-side.
-    """
-    # CNN Weights: [64, 3, 7, 7]
-    # We take the norm over the input channel (dim=1) to get [64, 7, 7]
-    cnn_weights = resnet_normal.conv1.weight.detach().cpu()
-    cnn_spatial = torch.linalg.norm(cnn_weights, dim=1) 
+  roughness = np.full(spatial_mag.shape[0], np.inf, dtype=np.float64)
+  for idx, img in enumerate(spatial_mag):
+    var_w = np.var(img)
+    if var_w > 1e-8:
+      diff_x = (img[:, 1:] - img[:, :-1]) ** 2
+      diff_y = (img[1:, :] - img[:-1, :]) ** 2
+      roughness[idx] = (np.mean(diff_x) + np.mean(diff_y)) / var_w
+  return roughness
+
+
+def _plot_single_model_grid(
+    norm_maps,
+    top_idx,
+    roughness,
+    title_prefix,
+    cols,
+    cell_size,
+    norm,
+    cmap,
+    interpolation,
+    show_scores,
+    save_path=None,
+):
+    k = len(norm_maps)
+    rows = max(1, math.ceil(k / cols))
+    header_pad = 0.45 if show_scores else 0.35
+    fig_width = cols * cell_size + 0.2
+    fig_height = rows * cell_size + header_pad
+
+    fig = plt.figure(figsize=(fig_width, fig_height), dpi=300)
+    gs = fig.add_gridspec(
+        rows,
+        cols,
+        wspace=0.08,
+        hspace=0.08,
+        left=0.03,
+        right=0.97,
+        top=0.95,
+        bottom=0.03,
+    )
+
+    for rank in range(k):
+        r, c = divmod(rank, cols)
+        ax = fig.add_subplot(gs[r, c])
+        ax.imshow(
+            norm_maps[rank],
+            cmap=cmap,
+            vmin=0,
+            vmax=1,
+            interpolation=interpolation,
+        )
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+
+    rem = k % cols
+    if rem != 0:
+        for c in range(rem, cols):
+            ax_empty = fig.add_subplot(gs[rows - 1, c])
+            ax_empty.set_visible(False)
+
     
-    # GMU Weights: [64, 3, 7, 7, num_slices]
-    # We take the norm over input channels (dim=1) AND slices (dim=4) to get [64, 7, 7]
+    
+
+    if save_path:
+        plt.savefig(save_path, dpi=300, bbox_inches="tight")
+    plt.show()
+    
+    
+def _minmax_normalize_filters(spatial_maps):
+  """Maps each [H, W] filter independently to [0, 1]; flat filters become zeros."""
+  normed = np.zeros_like(spatial_maps, dtype=np.float32)
+  for i, img in enumerate(spatial_maps):
+    vmin = np.min(img)
+    vmax = np.max(img)
+    span = vmax - vmin
+    if span > 1e-12:
+      normed[i] = (img - vmin) / span
+  return normed
+
+
+def visualize_spatial_weights(
+    resnet_normal,
+    resnet_gmu,
+    num_filters=36,
+    cols_per_side=6,
+    save_path=None,
+    interpolation="quadric",
+    show_scores=True,
+    cmap="magma",
+):
+    """
+    Plots the k smoothest conv1 spatial maps ([7, 7]) with per-filter
+    min-max normalization into [0, 1] and `0.5` as the neutral center
+    using `RdBu_r` on both ResNet (left) and GMU (right).
+    """
+    plt.rcParams.update({
+        "font.size": 8,
+        "axes.titlesize": 9,
+        "figure.titlesize": 10,
+        "axes.linewidth": 0.5,
+    })
+
+    cnn_chw = resnet_normal.conv1.weight.detach().cpu().numpy()
+    cnn_spatial = np.linalg.norm(cnn_chw, axis=1)
+
     gmu_weights = resnet_gmu.conv1.weights.detach().cpu()
-    gmu_spatial = torch.linalg.norm(gmu_weights, dim=(1, 4))
+    gmu_spatial = torch.linalg.norm(gmu_weights, dim=(1, 4)).numpy()
     
-    fig, axes = plt.subplots(4, 8, figsize=(16, 8))
-    fig.suptitle("Spatial Contiguity of Learned Weights: CNN vs GMU", fontsize=16)
+    cnn_spatial = _minmax_normalize_filters(cnn_spatial)
+    gmu_spatial = _minmax_normalize_filters(gmu_spatial)
     
-    for i in range(num_filters):
-        # Plot CNN Filter
-        ax_cnn = axes[i // 4, (i % 4) * 2]
-        im_cnn = ax_cnn.imshow(cnn_spatial[i].numpy(), cmap='viridis')
-        ax_cnn.axis('off')
-        if i < 4: ax_cnn.set_title("CNN Filter")
-        
-        # Plot GMU Filter
-        ax_gmu = axes[i // 4, (i % 4) * 2 + 1]
-        im_gmu = ax_gmu.imshow(gmu_spatial[i].numpy(), cmap='plasma')
-        ax_gmu.axis('off')
-        if i < 4: ax_gmu.set_title("GMU Filter")
-        
-    plt.tight_layout()
+    
+    cnn_roughness = _per_filter_roughness(cnn_spatial)
+    gmu_roughness = _per_filter_roughness(gmu_spatial)
+
+    k = min(num_filters, len(cnn_spatial), len(gmu_spatial))
+    top_cnn_idx = np.argsort(cnn_roughness)[:k]
+    top_gmu_idx = np.argsort(gmu_roughness)[:k]
+
+    cnn_norm = _minmax_normalize_filters(cnn_spatial[top_cnn_idx])
+    gmu_norm = _minmax_normalize_filters(gmu_spatial[top_gmu_idx])
+
+    norm = TwoSlopeNorm(vmin=0.0, vcenter=0.5, vmax=1.0)
+
+    rows = max(1, math.ceil(k / cols_per_side))
+    cell_size = 0.24
+
+    _plot_single_model_grid(
+        norm_maps=cnn_norm,
+        top_idx=top_cnn_idx,
+        roughness=cnn_roughness,
+        title_prefix="ResNet",
+        cols=cols_per_side,
+        cell_size=cell_size,
+        norm=norm,
+        cmap=cmap,
+        interpolation=interpolation,
+        show_scores=show_scores,
+    )
+
+    _plot_single_model_grid(
+        norm_maps=gmu_norm,
+        top_idx=top_gmu_idx,
+        roughness=gmu_roughness,
+        title_prefix="GMU",
+        cols=cols_per_side,
+        cell_size=cell_size,
+        norm=norm,
+        cmap=cmap,
+        interpolation=interpolation,
+        show_scores=show_scores,
+    )
+    
+def visualize_spatial_weights_RGB(
+    resnet_normal,
+    resnet_gmu,
+    num_filters=64,
+    cols_per_side=8,
+    save_path=None,
+    interpolation="bilinear",
+    show_scores=True,
+):
+    """
+    Plots the k smoothest conv1 filters as RGB patches with equal per-filter
+    contrast:
+    - ResNet: [C_out, 3, H, W] -> [H, W, 3] directly (no norm)
+    - GMU: [C_out, 3, H, W, 3] -> L2 norm over dim=4 -> [C_out, 3, H, W] -> [H, W, 3]
+    """
+    plt.rcParams.update({
+        "font.size": 8,
+        "axes.titlesize": 9,
+        "figure.titlesize": 10,
+        "axes.linewidth": 0.5,
+    })
+
+    # ResNet weights: [C_out, 3, H, W] (no norm applied to channels)
+    cnn_chw = resnet_normal.conv1.weight.detach().cpu().numpy()
+
+    # GMU weights: [C_out, 3, H, W, 3] -> 3D slice norm -> [C_out, 3, H, W]
+    gmu_weights = resnet_gmu.conv1.weights.detach().cpu()
+    gmu_chw = torch.linalg.norm(gmu_weights, dim=4).numpy()
+
+    # 2D spatial energy per filter (for roughness ranking only)
+    cnn_energy = np.linalg.norm(cnn_chw, axis=1)
+    gmu_energy = np.linalg.norm(gmu_chw, axis=1)
+
+    cnn_roughness = _per_filter_roughness(cnn_energy)
+    gmu_roughness = _per_filter_roughness(gmu_energy)
+
+    cnn_sorted_idx = np.argsort(cnn_roughness)
+    gmu_sorted_idx = np.argsort(gmu_roughness)
+
+    k = min(num_filters, len(cnn_sorted_idx), len(gmu_sorted_idx))
+    top_cnn_idx = cnn_sorted_idx[:k]
+    top_gmu_idx = gmu_sorted_idx[:k]
+
+    cnn_rgb = _to_rgb_patches(cnn_chw[top_cnn_idx])
+    gmu_rgb = _to_rgb_patches(gmu_chw[top_gmu_idx])
+
+    rows = max(1, math.ceil(k / cols_per_side))
+
+    cell_size = 0.24
+    gap_width = 0.22
+    header_pad = 0.55 if show_scores else 0.45
+    fig_width = cols_per_side * cell_size * 2 + gap_width + 0.3
+    fig_height = rows * cell_size + header_pad
+
+    fig = plt.figure(figsize=(fig_width, fig_height), dpi=300)
+
+    outer = fig.add_gridspec(
+        1,
+        3,
+        width_ratios=[cols_per_side, gap_width / cell_size, cols_per_side],
+        wspace=0.0,
+        left=0.02,
+        right=0.98,
+        top=0.82 if show_scores else 0.84,
+        bottom=0.03,
+    )
+
+    gs_left = outer[0, 0].subgridspec(rows, cols_per_side, wspace=0.08, hspace=0.08)
+    gs_right = outer[0, 2].subgridspec(rows, cols_per_side, wspace=0.08, hspace=0.08)
+
+    for rank in range(k):
+        r, c = divmod(rank, cols_per_side)
+
+        ax_l = fig.add_subplot(gs_left[r, c])
+        ax_l.imshow(cnn_rgb[rank], interpolation=interpolation)
+        ax_l.set_xticks([])
+        ax_l.set_yticks([])
+        for spine in ax_l.spines.values():
+            spine.set_visible(False)
+
+        ax_r = fig.add_subplot(gs_right[r, c])
+        ax_r.imshow(gmu_rgb[rank], interpolation=interpolation)
+        ax_r.set_xticks([])
+        ax_r.set_yticks([])
+        for spine in ax_r.spines.values():
+            spine.set_visible(False)
+
+    rem = k % cols_per_side
+    if rem != 0:
+        for c in range(rem, cols_per_side):
+            for gs_block in (gs_left, gs_right):
+                ax_empty = fig.add_subplot(gs_block[rows - 1, c])
+                ax_empty.set_visible(False)
+
+    left_pos = outer[0, 0].get_position(fig)
+    right_pos = outer[0, 2].get_position(fig)
+
+    cnn_finite = cnn_roughness[top_cnn_idx][np.isfinite(cnn_roughness[top_cnn_idx])]
+    gmu_finite = gmu_roughness[top_gmu_idx][np.isfinite(gmu_roughness[top_gmu_idx])]
+
+    cnn_top_mean = np.mean(cnn_finite) if len(cnn_finite) > 0 else float("nan")
+    gmu_top_mean = np.mean(gmu_finite) if len(gmu_finite) > 0 else float("nan")
+
+    left_label = (
+        f"ResNet (top-{k}, mean r={cnn_top_mean:.2f})"
+        if show_scores
+        else f"ResNet (top-{k} smoothest)"
+    )
+    right_label = (
+        f"GMU (top-{k}, mean r={gmu_top_mean:.2f})"
+        if show_scores
+        else f"GMU (top-{k} smoothest)"
+    )
+
+    fig.text(
+        left_pos.x0 + left_pos.width / 2,
+        left_pos.y1 + 0.03,
+        left_label,
+        ha="center",
+        va="bottom",
+        fontsize=8,
+        fontweight="bold",
+    )
+    fig.text(
+        right_pos.x0 + right_pos.width / 2,
+        right_pos.y1 + 0.03,
+        right_label,
+        ha="center",
+        va="bottom",
+        fontsize=8,
+        fontweight="bold",
+    )
+
+    mid_x = (left_pos.x1 + right_pos.x0) / 2
+    y_bot = min(left_pos.y0, right_pos.y0)
+    y_top = max(left_pos.y1, right_pos.y1) + 0.02
+    fig.add_artist(
+        plt.Line2D(
+            [mid_x, mid_x],
+            [y_bot, y_top],
+            transform=fig.transFigure,
+            color="#BBBBBB",
+            linewidth=0.6,
+            linestyle="--",
+        )
+    )
+
+    if save_path:
+        plt.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.show()
 
 
@@ -1433,52 +1718,52 @@ if __name__ == "__main__":
     resnet18_gmu.eval()
     
     # Initialize the transform once so the permutation is fixed
-    pixel_shuffle = FixedPixelShuffleTransform(image_size=(32, 32))
+    # pixel_shuffle = FixedPixelShuffleTransform(image_size=(32, 32))
     
-            # 1. Load the dataset normally
-        # 1. Load the dataset normally
-    dataset_test_shuffled = SVHN(root='./data', split='test', download=True)
+    #         # 1. Load the dataset normally
+    #     # 1. Load the dataset normally
+    # dataset_test_shuffled = SVHN(root='./data', split='test', download=True)
     
-    # 2. Convert to float tensor [N, C, H, W] in range [0, 1]
-    # Note: SVHN is already [N, C, H, W], so we can drop the permute(0,1,2,3) entirely
-    shuffled_data = torch.tensor(dataset_test_shuffled.data).float() / 255.0
+    # # 2. Convert to float tensor [N, C, H, W] in range [0, 1]
+    # # Note: SVHN is already [N, C, H, W], so we can drop the permute(0,1,2,3) entirely
+    # shuffled_data = torch.tensor(dataset_test_shuffled.data).float() / 255.0
     
-    # 3. Apply Fixed Pixel Permutation DIRECTLY to the data array
-    h, w = 32, 32
-    perm_idx = torch.randperm(h * w)
+    # # 3. Apply Fixed Pixel Permutation DIRECTLY to the data array
+    # h, w = 32, 32
+    # perm_idx = torch.randperm(h * w)
     
-    # Flatten spatial dims [N, C, H*W], permute, and reshape back to [N, C, H, W]
-    N, C, _, _ = shuffled_data.shape
+    # # Flatten spatial dims [N, C, H*W], permute, and reshape back to [N, C, H, W]
+    # N, C, _, _ = shuffled_data.shape
     
-    # FIX: Use .reshape() instead of .view() to handle memory contiguity
-    shuffled_data_flat = shuffled_data.reshape(N, C, -1)
-    shuffled_data_permuted = shuffled_data_flat[:, :, perm_idx].reshape(N, C, h, w)
+    # # FIX: Use .reshape() instead of .view() to handle memory contiguity
+    # shuffled_data_flat = shuffled_data.reshape(N, C, -1)
+    # shuffled_data_permuted = shuffled_data_flat[:, :, perm_idx].reshape(N, C, h, w)
     
-    # Overwrite data tensor and set default transform to empty
-    dataset_test_shuffled.data = shuffled_data_permuted
-    dataset_test_shuffled.transform = lambda x: x  # Identity transform
+    # # Overwrite data tensor and set default transform to empty
+    # dataset_test_shuffled.data = shuffled_data_permuted
+    # dataset_test_shuffled.transform = lambda x: x  # Identity transform
     
-    testloader_shuffled = torch.utils.data.DataLoader(
-        dataset_test_shuffled, 
-        batch_size=batch_size, 
-        shuffle=False,
-        generator=torch.Generator(device='cuda'), 
-        num_workers=0
-    )
+    # testloader_shuffled = torch.utils.data.DataLoader(
+    #     dataset_test_shuffled, 
+    #     batch_size=batch_size, 
+    #     shuffle=False,
+    #     generator=torch.Generator(device='cuda'), 
+    #     num_workers=0
+    # )
     
-    features_normal = {}
-    features_gmu = {}
-    handle_norm = resnet18.act1.register_forward_hook(get_features(features_normal, 'conv1'))
-    handle_gmu = resnet18_gmu.act1.register_forward_hook(get_gmu_matched_features(features_gmu, 'conv1'))        
+    # features_normal = {}
+    # features_gmu = {}
+    # handle_norm = resnet18.act1.register_forward_hook(get_features(features_normal, 'conv1'))
+    # handle_gmu = resnet18_gmu.act1.register_forward_hook(get_gmu_matched_features(features_gmu, 'conv1'))        
 
-    print("\n================ Testing CNN (Normal ResNet18) ================")
-    cnn_results = evaluate_activation_shifts(resnet18, testloader, testloader_shuffled, features_normal, 'conv1')
+    # print("\n================ Testing CNN (Normal ResNet18) ================")
+    # cnn_results = evaluate_activation_shifts(resnet18, testloader, testloader_shuffled, features_normal, 'conv1')
 
-    print("\n================ Testing GMU (ResNet18 GMU) ================")
-    gmu_results = evaluate_activation_shifts(resnet18_gmu, testloader, testloader_shuffled, features_gmu, 'conv1')
+    # print("\n================ Testing GMU (ResNet18 GMU) ================")
+    # gmu_results = evaluate_activation_shifts(resnet18_gmu, testloader, testloader_shuffled, features_gmu, 'conv1')
 
-    # Optional: Plot the bar chart comparing the collapse
-    plot_activation_collapse(cnn_results, gmu_results)
+    # # Optional: Plot the bar chart comparing the collapse
+    # plot_activation_collapse(cnn_results, gmu_results)
     
     cnn_roughness = compute_normalized_spatial_roughness(
         resnet18.conv1.weight, is_gmu=False
@@ -1493,7 +1778,7 @@ if __name__ == "__main__":
     print(f"  CNN Conv1 : {cnn_roughness:.4f}")
     print(f"  GMU Conv1 : {gmu_roughness:.4f}")
 
-    plot_and_quantify_spatial_structure(resnet18, resnet18_gmu)
+    # plot_and_quantify_spatial_structure(resnet18, resnet18_gmu)
     
     
     # base_x_cnn, _ = extract_first_layer(resnet18, testloader, features_normal, 'conv1')
@@ -1507,6 +1792,6 @@ if __name__ == "__main__":
 
         
     # Call the visualizer
-    # visualize_spatial_weights(resnet18, resnet18_gmu)
+    visualize_spatial_weights(resnet18, resnet18_gmu)
 
   
